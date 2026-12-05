@@ -138,7 +138,7 @@ pub fn login(account: Account, scopes_override: &str) -> Result<TokenData> {
             &client,
             &[
                 ("client_id", cid.as_str()),
-                ("grant_type", "http://oauth.net/grant_type/device/1.0"),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("device_code", dev_code),
             ],
         ) {
@@ -330,7 +330,7 @@ pub fn poll_login(account: Account, ch: &DeviceChallenge) -> Result<PollOutcome>
         &client,
         &[
             ("client_id", cid.as_str()),
-            ("grant_type", "http://oauth.net/grant_type/device/1.0"),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("device_code", ch.device_code.as_str()),
         ],
     ) {
