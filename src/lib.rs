@@ -16,7 +16,7 @@ pub mod oauth;
 pub mod store;
 
 pub use oauth::{
-    ensure_login, ensure_login_async, login, login_async, refresh, refresh_async, valid_token,
-    valid_token_async,
+    begin_login, ensure_login, ensure_login_async, login, login_async, poll_login, refresh,
+    refresh_async, valid_token, valid_token_async, DeviceChallenge, PollOutcome,
 };
 pub use store::{Account, TokenData};

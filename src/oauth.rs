@@ -265,3 +265,90 @@ pub async fn ensure_login_async(account: Account) -> Result<String> {
         .await
         .context("ensure_login task panicked")?
 }
+
+/// A started device-code challenge, safe to hand to a UI and poll later.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DeviceChallenge {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub interval: u64,
+    pub expires_at_ms: u64,
+    device_code: String,
+}
+
+/// Start a device-code login without blocking. Returns the challenge the UI
+/// shows to the user; poll it with [`poll_login`].
+pub fn begin_login(account: Account) -> Result<DeviceChallenge> {
+    let cid = store::client_id()?;
+    let scopes = match account {
+        Account::Broadcaster => store::BROADCASTER_SCOPES,
+        Account::Bot => store::BOT_SCOPES,
+    };
+    let client = http()?;
+    let dev: Value = client
+        .post(DEVICE_URL)
+        .form(&[("client_id", cid.as_str()), ("scopes", scopes)])
+        .send()?
+        .json()?;
+    let device_code = dev
+        .get("device_code")
+        .and_then(Value::as_str)
+        .context("no device_code in response")?
+        .to_string();
+    let user_code = dev.get("user_code").and_then(Value::as_str).unwrap_or("?").to_string();
+    let verification_uri = dev
+        .get("verification_uri")
+        .and_then(Value::as_str)
+        .unwrap_or("https://www.twitch.tv/activate")
+        .to_string();
+    let interval = dev.get("interval").and_then(Value::as_u64).unwrap_or(5).max(1);
+    let expires_in = dev.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
+    Ok(DeviceChallenge {
+        user_code,
+        verification_uri,
+        interval,
+        expires_at_ms: TokenData::now_ms() + expires_in * 1000,
+        device_code,
+    })
+}
+
+#[derive(Debug)]
+pub enum PollOutcome {
+    Pending,
+    Success(TokenData),
+    Expired,
+}
+
+/// One poll of a started challenge. Call repeatedly until Success or Expired.
+pub fn poll_login(account: Account, ch: &DeviceChallenge) -> Result<PollOutcome> {
+    if TokenData::now_ms() >= ch.expires_at_ms {
+        return Ok(PollOutcome::Expired);
+    }
+    let cid = store::client_id()?;
+    let client = http()?;
+    match token_post(
+        &client,
+        &[
+            ("client_id", cid.as_str()),
+            ("grant_type", "http://oauth.net/grant_type/device/1.0"),
+            ("device_code", ch.device_code.as_str()),
+        ],
+    ) {
+        Ok(v) => {
+            let mut data = parse_grant(&v)?;
+            data = enrich_user(&client, data, &cid);
+            store::with_lock(account, || store::save_unlocked(account, &data))?;
+            Ok(PollOutcome::Success(data))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("authorization_pending") || msg.contains("slow_down") {
+                Ok(PollOutcome::Pending)
+            } else if msg.contains("expired_token") {
+                Ok(PollOutcome::Expired)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
