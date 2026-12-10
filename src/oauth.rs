@@ -168,7 +168,9 @@ pub fn login(account: Account, scopes_override: &str) -> Result<TokenData> {
 }
 
 /// Refresh the stored token: lock, re-read latest, rotate, write atomically.
-/// Safe against concurrent refreshers and against token rotation.
+/// Safe against concurrent refreshers and against token rotation. Also
+/// re-resolves the token owner from Helix, so stale or wrong identity
+/// metadata in the store is corrected on every refresh.
 pub fn refresh(account: Account) -> Result<TokenData> {
     let cid = store::client_id()?;
     store::with_lock(account, || {
@@ -183,10 +185,24 @@ pub fn refresh(account: Account) -> Result<TokenData> {
             ],
         )?;
         let mut data = parse_grant(&body)?;
+        // Seed with the stored identity so the file stays usable when the
+        // /users call below fails, then always re-resolve the real owner:
+        // the refresh endpoint returns no identity, and the stored copy can
+        // be stale or wrong (a slot once held another account's token while
+        // the metadata still named the original owner).
         data.user_id = current.user_id.clone();
         data.user_login = current.user_login.clone();
-        if data.user_login.is_empty() {
-            data = enrich_user(&client, data, &cid);
+        let stored = (data.user_id.clone(), data.user_login.clone());
+        data = enrich_user(&client, data, &cid);
+        if !stored.1.is_empty() && (data.user_id != stored.0 || data.user_login != stored.1) {
+            eprintln!(
+                "twitch-auth: {} stored identity was {} ({}), token owner is {} ({}): store corrected",
+                account.as_str(),
+                stored.1,
+                stored.0,
+                data.user_login,
+                data.user_id
+            );
         }
         store::save_unlocked(account, &data)?;
         Ok(data)
